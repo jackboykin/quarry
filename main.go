@@ -20,6 +20,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -181,22 +182,36 @@ func post(endpoint string, req map[string]any) (*exaResponse, error) {
 		die(2, "no exa api key ($EXA_API_KEY or ~/.config/quarry/exa-api-key)")
 	}
 	body, _ := json.Marshal(req)
-	r, _ := http.NewRequest("POST", "https://api.exa.ai/"+endpoint, bytes.NewReader(body))
-	r.Header.Set("x-api-key", apiKey)
-	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("Exa-Beta", "dynamic-highlights-2026-08-28")
-	resp, err := exaClient.Do(r)
-	if err != nil {
-		return nil, err
+	// an unreachable, busy or failing exa is asked twice more, after what it
+	// asks to wait or one second, then two
+	for try := 0; ; try++ {
+		r, _ := http.NewRequest("POST", "https://api.exa.ai/"+endpoint, bytes.NewReader(body))
+		r.Header.Set("x-api-key", apiKey)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Exa-Beta", "dynamic-highlights-2026-08-28")
+		resp, err := exaClient.Do(r)
+		var out exaResponse
+		c, wait := 0, 1<<try
+		if err == nil {
+			err = json.NewDecoder(resp.Body).Decode(&out)
+			resp.Body.Close()
+			c = resp.StatusCode
+			if s, e := strconv.Atoi(resp.Header.Get("Retry-After")); e == nil && s <= 10 {
+				wait = s
+			}
+		}
+		switch {
+		case c == 200:
+			return &out, err
+		case (c == 0 || c == 429 || c >= 500) && try < 2:
+			time.Sleep(time.Duration(wait) * time.Second)
+		case c == 0:
+			return nil, err
+		default:
+			// exa explains a refusal in the body
+			return nil, fmt.Errorf("exa %d: %s", c, out.Error)
+		}
 	}
-	defer resp.Body.Close()
-	var out exaResponse
-	err = json.NewDecoder(resp.Body).Decode(&out)
-	if resp.StatusCode != 200 {
-		// exa explains a refusal in the body
-		return nil, fmt.Errorf("exa %d: %s", resp.StatusCode, out.Error)
-	}
-	return &out, err
 }
 
 // ─── search: the results, each with its highlights ─────────────────────────
