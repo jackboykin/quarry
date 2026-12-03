@@ -55,6 +55,7 @@ const (
 var (
 	outDir           string
 	include, exclude []string
+	since, until     string
 	num              int
 	apiKey           string
 	phrasings        [][]string // each -s or -p begins one; the words after it are its text
@@ -91,6 +92,13 @@ func main() {
 		return nil
 	})
 	fs.IntVar(&num, "n", 8, "")
+	fs.Func("t", "", func(t string) (err error) {
+		a, b, _ := strings.Cut(t, "..")
+		if since, err = instant(a, false); err == nil {
+			until, err = instant(b, true)
+		}
+		return err
+	})
 	fs.Var(opener(""), "s", "")
 	fs.Var(opener("publication"), "p", "")
 	get := fs.Bool("f", false, "")
@@ -171,6 +179,34 @@ func key(env, file string) string {
 }
 
 func isURL(s string) bool { return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") }
+
+var (
+	age   = regexp.MustCompile(`^(\d+)([ymwd])$`)
+	units = map[string][3]int{"y": {1, 0, 0}, "m": {0, 1, 0}, "w": {0, 0, 7}, "d": {0, 0, 1}}
+	dates = []struct{ layout, unit string }{{"2006", "y"}, {"2006-01", "m"}, {"2006-01-02", "d"}}
+)
+
+// instant reads one side of -t: a date, which as an end takes in its whole
+// year, month or day, or an age counted back from now; "" leaves it open
+func instant(s string, end bool) (string, error) {
+	if s == "" {
+		return "", nil
+	}
+	if m := age.FindStringSubmatch(s); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		u := units[m[2]]
+		return time.Now().UTC().AddDate(-n*u[0], -n*u[1], -n*u[2]).Format(time.RFC3339), nil
+	}
+	for _, d := range dates {
+		if t, err := time.Parse(d.layout, s); err == nil {
+			if u := units[d.unit]; end {
+				t = t.AddDate(u[0], u[1], u[2])
+			}
+			return t.Format(time.RFC3339), nil
+		}
+	}
+	return "", fmt.Errorf("%q is neither a date (2026, 2026-03, 2026-03-14) nor an age (30d, 8w, 6m, 2y)", s)
+}
 
 // ─── exa ───────────────────────────────────────────────────────────────────
 
@@ -282,8 +318,10 @@ func search() {
 		req["type"] = "deep"
 		req["additionalQueries"] = texts[1:]
 	}
-	if kind != "" {
-		req["category"] = kind
+	for k, v := range map[string]string{"category": kind, "startPublishedDate": since, "endPublishedDate": until} {
+		if v != "" {
+			req[k] = v
+		}
 	}
 	if len(inc) > 0 {
 		req["includeDomains"] = inc
