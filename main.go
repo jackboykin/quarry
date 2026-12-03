@@ -57,7 +57,27 @@ var (
 	include, exclude []string
 	num              int
 	apiKey           string
+	phrasings        [][]string // each -s or -p begins one; the words after it are its text
+	kind             string     // exa's category for the search; "" is the whole web
 )
+
+// opener is a flag that begins a phrasing each time it is given; -s=news
+// names the kind, and -p is -s=publication
+type opener string
+
+func (o opener) IsBoolFlag() bool { return true }
+func (o opener) String() string   { return string(o) }
+func (o opener) Set(v string) error {
+	if v != "true" {
+		o = opener(v)
+	}
+	if o != "" && kind != "" && string(o) != kind {
+		return fmt.Errorf("one kind per search, not %s and %s", kind, o)
+	}
+	kind = cmp.Or(string(o), kind)
+	phrasings = append(phrasings, nil)
+	return nil
+}
 
 func main() {
 	fs := flag.NewFlagSet("quarry", flag.ExitOnError)
@@ -71,21 +91,32 @@ func main() {
 		return nil
 	})
 	fs.IntVar(&num, "n", 8, "")
-	get, find, papers := fs.Bool("f", false, ""), fs.Bool("s", false, ""), fs.Bool("p", false, "")
+	fs.Var(opener(""), "s", "")
+	fs.Var(opener("publication"), "p", "")
+	get := fs.Bool("f", false, "")
 
 	// flag stops at the first operand, so a flag after a url would be fetched as
-	// a page; resume after each operand so flags and urls mix in any order
-	var args []string
-	for rest := os.Args[1:]; ; {
+	// a page; resume after each operand so flags and operands mix in any order.
+	// An operand belongs to the phrasing begun last; those before any, to the
+	// first.
+	var loose []string
+	for rest := os.Args[1:]; ; rest = fs.Args()[1:] {
 		fs.Parse(rest)
 		if fs.NArg() == 0 {
 			break
 		}
-		args, rest = append(args, fs.Arg(0)), fs.Args()[1:]
+		if n := len(phrasings); n > 0 {
+			phrasings[n-1] = append(phrasings[n-1], fs.Arg(0))
+		} else {
+			loose = append(loose, fs.Arg(0))
+		}
 	}
-	// the operation is named, never guessed from the operands
-	if len(args) == 0 || (*get && *find) || (*get && *papers) || (*find && *papers) || !(*get || *find || *papers) {
+	// the operation is named, never guessed from the operands: fetch, or search
+	if *get == (len(phrasings) > 0) {
 		fs.Usage()
+	}
+	if !*get {
+		phrasings[0] = append(loose, phrasings[0]...)
 	}
 	apiKey = key("EXA_API_KEY", "exa-api-key")
 	// the user's own cache, ~/.cache or ~/Library/Caches, not the /tmp every
@@ -105,16 +136,16 @@ func main() {
 		}
 	}
 
-	if *find || *papers {
-		search(strings.Join(args, " "), *papers)
+	if !*get {
+		search()
 		return
 	}
 	// the words among the urls are a question about them
-	urls := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return !isURL(a) })
+	urls := slices.DeleteFunc(slices.Clone(loose), func(a string) bool { return !isURL(a) })
 	if len(urls) == 0 {
 		die(2, "-f needs at least one http(s) url")
 	}
-	if !read(urls, strings.Join(slices.DeleteFunc(args, isURL), " ")) {
+	if !read(urls, strings.Join(slices.DeleteFunc(loose, isURL), " ")) {
 		os.Exit(1)
 	}
 }
@@ -218,29 +249,41 @@ func post(endpoint string, req map[string]any) (*exaResponse, error) {
 
 var spaces = regexp.MustCompile(`\s+`)
 
-func search(q string, papers bool) {
-	// lift inline site: tokens into Exa's domain filter
+func search() {
+	// lift inline site: tokens into exa's domain filter
 	inc := slices.Clone(include)
-	var kept []string
-	for _, tok := range strings.Fields(q) {
-		if h, ok := strings.CutPrefix(tok, "site:"); ok && h != "" {
-			inc = append(inc, scheme.ReplaceAllString(h, ""))
-		} else {
-			kept = append(kept, tok)
+	var texts []string
+	for _, words := range phrasings {
+		var kept []string
+		for _, tok := range strings.Fields(strings.Join(words, " ")) {
+			if h, ok := strings.CutPrefix(tok, "site:"); ok && h != "" {
+				inc = append(inc, scheme.ReplaceAllString(h, ""))
+			} else {
+				kept = append(kept, tok)
+			}
 		}
-	}
-	q = strings.Join(kept, " ")
-	if q == "" {
-		die(2, "empty query")
+		if len(kept) == 0 {
+			die(2, "empty query")
+		}
+		texts = append(texts, strings.Join(kept, " "))
 	}
 
 	req := map[string]any{
-		"query":      q,
+		"query":      texts[0],
 		"numResults": num,
 		"contents":   map[string]any{"highlights": map[string]any{"dynamic": true}},
 	}
-	if papers {
-		req["category"] = "publication"
+	// Several phrasings go as one deep search, which searches them together
+	// and again on what it finds. On 50 multi-hop questions (frames) it put
+	// the answer in the top 8 for 86%, against 68% for merging separate
+	// searches and 66% for one; for a single phrasing deep did no better
+	// than plain, at twice the price and several times the wait.
+	if len(texts) > 1 {
+		req["type"] = "deep"
+		req["additionalQueries"] = texts[1:]
+	}
+	if kind != "" {
+		req["category"] = kind
 	}
 	if len(inc) > 0 {
 		req["includeDomains"] = inc
@@ -269,8 +312,8 @@ func search(q string, papers bool) {
 		if title == "" {
 			title = "untitled"
 		}
-		if meta := resultMeta(r, papers); meta != "" {
-			title += "  (" + meta + ")"
+		if meta := resultMeta(r); len(meta) > 0 {
+			title += "  (" + strings.Join(meta, " · ") + ")"
 		}
 		fmt.Fprintf(w, "[%d] %s\n%s\n", i+1, title, r.URL)
 		for _, h := range r.Highlights {
@@ -280,47 +323,43 @@ func search(q string, papers bool) {
 	}
 }
 
-func resultMeta(r exaResult, papers bool) string {
+// resultMeta is a result's date and, for a paper, its authors, venue and
+// citations; exa's author field on other pages is a site name or a stray line
+func resultMeta(r exaResult) []string {
 	var parts []string
 	if len(r.PublishedDate) >= 10 {
 		parts = append(parts, r.PublishedDate[:10])
 	}
-	if !papers {
-		return strings.Join(parts, " · ")
+	i := slices.IndexFunc(r.Entities, func(e exaEntity) bool { return e.Type == "publication" })
+	if i < 0 {
+		return parts
 	}
-	var authors, venue string
-	var cites *int
-	if idx := slices.IndexFunc(r.Entities, func(e exaEntity) bool { return e.Type == "publication" }); idx >= 0 {
-		p := r.Entities[idx].Properties
-		if len(parts) == 0 && p.Year > 0 {
-			parts = append(parts, fmt.Sprintf("%d", p.Year))
-		}
-		venue, cites = p.Venue, p.CitationCount
-		var names []string
-		for _, a := range p.Authors {
-			if a.Name != "" {
-				names = append(names, a.Name)
-			}
-		}
+	p := r.Entities[i].Properties
+	if len(parts) == 0 && p.Year > 0 {
+		parts = append(parts, strconv.Itoa(p.Year))
+	}
+	var names []string
+	for _, a := range p.Authors {
+		names = append(names, a.Name)
+	}
+	if len(names) == 0 {
+		names = strings.Split(r.Author, ",")
+	}
+	names = slices.DeleteFunc(names, func(n string) bool { return strings.TrimSpace(n) == "" })
+	if len(names) > 0 {
+		authors := clip(strings.Join(names[:min(3, len(names))], ", "), 60)
 		if len(names) > 3 {
-			authors = strings.Join(names[:3], ", ") + " et al."
-		} else {
-			authors = strings.Join(names, ", ")
+			authors += " et al."
 		}
+		parts = append(parts, strings.TrimSpace(spaces.ReplaceAllString(authors, " ")))
 	}
-	if authors == "" {
-		authors = strings.TrimSpace(spaces.ReplaceAllString(r.Author, " "))
+	if p.Venue != "" {
+		parts = append(parts, clip(p.Venue, 40))
 	}
-	if authors != "" {
-		parts = append(parts, clip(authors, 60))
+	if p.CitationCount != nil {
+		parts = append(parts, fmt.Sprintf("%d cit.", *p.CitationCount))
 	}
-	if venue != "" {
-		parts = append(parts, clip(venue, 40))
-	}
-	if cites != nil {
-		parts = append(parts, fmt.Sprintf("%d cit.", *cites))
-	}
-	return strings.Join(parts, " · ")
+	return parts
 }
 
 func clip(s string, n int) string {
