@@ -22,6 +22,10 @@ claude plugin marketplace add jackboykin/quarry
 claude plugin install quarry@quarry
 ```
 
-**[pi](https://github.com/badlogic/pi-mono)**: `pi install git:github.com/jackboykin/quarry`
+**[pi](https://github.com/badlogic/pi-mono)**: an extension that puts quarry's usage in every session.
+
+```sh
+pi install git:github.com/jackboykin/quarry
+```
 
 Keys: `EXA_API_KEY` for search, `TYPESAFE_API_KEY` for fetch line ranges. They can also live in `~/.config/quarry/` as `exa-api-key` and `typesafe-api-key`.
