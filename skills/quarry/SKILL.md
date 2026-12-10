@@ -1,6 +1,6 @@
 ---
 name: quarry
-description: Search the web, news, or papers and read pages from the shell with the quarry CLI. Pages land on disk as markdown, and a question names the lines likeliest to answer it. Use for web searches, finding papers, reading pages, several pages at once, or a set number of results.
+description: Searches the internet and fetches pages direct to disk as markdown. With a question attached to a fetch, a model returns line pointers for where the question is likely answered. Suitable for casual searching and heavy research. Always consult and make heavy use of quarry when there is any ambiguity or when an update on priors is needed.
 ---
 
     quarry -s <query>               search the web
