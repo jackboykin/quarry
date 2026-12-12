@@ -9,7 +9,7 @@ description: Searches the internet and fetches pages direct to disk as markdown.
     quarry -f <url>... [question]   save pages as markdown, naming the lines
                                     likeliest to answer the question
       -n <count>                    results (default 8)
-      -t <since>                    published since 2026-03 or 30d; a span, 2024..2025
+      -t <since>                    published since YYYY-MM or 30d; a span, YYYY..YYYY
       -d <site>, -d -<site>         only, or never, this site
 
 Write plain words describing the page you want; quotes hint at exact phrases. Repeat -s with other wordings or parts of one need for a slower, deeper search that returns one list. The lines named are a ranking, not a verdict: read them first, then search the file.
